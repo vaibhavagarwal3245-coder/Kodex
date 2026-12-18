@@ -1,0 +1,31 @@
+name: Extract ATHARV CODE Project
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract project
+        run: |
+          mkdir -p /tmp/atharv
+          unzip -q Kodex-fixed.zip -d /tmp/atharv
+
+          SOURCE="/tmp/atharv"
+          if [ -d "/tmp/atharv/ATHARV-CODE" ]; then
+            SOURCE="/tmp/atharv/ATHARV-CODE"
+          fi
+
+          cp -a "$SOURCE/." .
+          git add -A
+          git reset -- .github/workflows/build.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Extract ATHARV CODE Stage 1 project" || echo "Nothing to commit"
+          git push
