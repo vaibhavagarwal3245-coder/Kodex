@@ -1,0 +1,8 @@
+Kodex Revision 1.6 (formerly ATHARV CODE) – offline Python/C/C++ runtimes. Made by Atharv.
+Bundle ID com.atharv.atharvcode | version 1.6 (16) | iOS 16.0+ | arm64
+Added: ATHARVCode/Runtime/*, Resources/app/atharv_runner.py, Toolchain/host.*, scripts/*, tests/*
+Changed: ContentView (Run/Stop/input/settings), ProjectStore (silent flush), ATHARVCodeApp, Info.plist, pbxproj, workflow
+Rebrand: display name Kodex, new app icon + in-app logo (KodexMark), "Made by Atharv" in Info/About.
+Internal names kept on purpose: bundle id com.atharv.atharvcode, target/folder ATHARVCode.
+Unchanged: editor, explorer, project management, SQLite, HTML preview
+See README.md and VERIFICATION.md.

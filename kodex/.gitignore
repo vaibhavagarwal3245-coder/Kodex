@@ -1,0 +1,8 @@
+# Build-time dependencies (fetched by scripts/*.sh; see scripts/deps.env)
+/Python.xcframework/
+/ATHARVCode/Toolchain/clang/
+/Vendor/
+/build/
+/.deps-stamp-*
+.DS_Store
+xcuserdata/

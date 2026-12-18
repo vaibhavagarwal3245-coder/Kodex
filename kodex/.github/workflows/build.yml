@@ -1,0 +1,184 @@
+name: Build Kodex 1.6 IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+env:
+  APP_VERSION: "1.6"
+  APP_BUILD: "16"
+
+jobs:
+  # Fast, cheap checks that run real code: Python runner + C bridge on real CPython, JS host logic,
+  # and the static project-integrity validator.
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate project folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          FOUND=$(find . -maxdepth 6 -type f -path '*/scripts/verify_project.py' | head -n1 || true)
+          if [ -z "$FOUND" ]; then
+            echo "::error::scripts/verify_project.py not found. Push the WHOLE Kodex project (not only build.yml)."
+            echo "Repository contents (3 levels):"; find . -maxdepth 3 -not -path './.git/*' | head -60
+            exit 1
+          fi
+          DIR=$(cd "$(dirname "$(dirname "$FOUND")")" && pwd)
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Project folder: $DIR"
+      - name: Project integrity (pbxproj, references, phases, sources)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: python3 scripts/verify_project.py
+      - name: Shell script syntax
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+      - name: Toolchain host JS tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: node tests/test_host_js.mjs
+      - name: Python runner + native bridge tests (real CPython)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-dev gcc
+          python3 tests/test_python_bridge.py
+
+  build:
+    needs: checks
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate project folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          FOUND=$(find . -maxdepth 6 -type f -path '*/scripts/verify_project.py' | head -n1 || true)
+          if [ -z "$FOUND" ]; then
+            echo "::error::scripts/verify_project.py not found. Push the WHOLE Kodex project (not only build.yml)."
+            echo "Repository contents (3 levels):"; find . -maxdepth 3 -not -path './.git/*' | head -60
+            exit 1
+          fi
+          DIR=$(cd "$(dirname "$(dirname "$FOUND")")" && pwd)
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Project folder: $DIR"
+
+      - name: Select Xcode
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Cache build dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.PROJECT_DIR }}/Python.xcframework
+            ${{ env.PROJECT_DIR }}/ATHARVCode/Toolchain/clang
+            ${{ env.PROJECT_DIR }}/Vendor/wamr
+            ${{ env.PROJECT_DIR }}/.deps-stamp-python-*
+          key: deps-${{ runner.os }}-${{ hashFiles('**/scripts/deps.env', '**/scripts/fetch_python.sh', '**/scripts/fetch_clang_toolchain.sh', '**/scripts/build_wamr.sh') }}
+
+      - name: Fetch Python for iOS (BeeWare / CPython)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: scripts/fetch_python.sh
+      - name: Fetch Clang/LLD for WebAssembly (YoWASP)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: scripts/fetch_clang_toolchain.sh
+      - name: Build WAMR interpreter (iphoneos + iphonesimulator)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: scripts/build_wamr.sh
+
+      - name: Verify project and dependencies (strict)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          plutil -lint ATHARVCode/Info.plist
+          python3 scripts/verify_project.py --strict
+
+      # ---------------- unsigned device IPA (primary deliverable) ----------------
+      - name: Build unsigned iOS app (arm64, device)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ATHARVCode.xcodeproj \
+            -scheme ATHARVCode \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build/device-build.log | tail -n 60
+          exit "${PIPESTATUS[0]}"
+
+      - name: Package unsigned IPA
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ATHARVCode.app"
+          test -d "$APP_PATH"
+          rm -rf build/Payload && mkdir -p build/Payload
+          ditto "$APP_PATH" build/Payload/ATHARVCode.app
+          (cd build && /usr/bin/zip -qry Kodex-unsigned.ipa Payload)
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kodex-unsigned-IPA
+          path: ${{ env.PROJECT_DIR }}/build/Kodex-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Verify IPA structure
+        id: ipacheck
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: scripts/verify_ipa.sh build/Kodex-unsigned.ipa "$APP_VERSION" "$APP_BUILD"
+
+      # ---------------- real execution tests on the iOS Simulator ----------------
+      - name: Build simulator app for self-test
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ATHARVCode.xcodeproj \
+            -scheme ATHARVCode \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedDataSim \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+            build 2>&1 | tee build/sim-build.log | tail -n 40
+          exit "${PIPESTATUS[0]}"
+
+      - name: Run C / C++ / Python self-test in the simulator
+        id: selftest
+        continue-on-error: true
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: scripts/run_simulator_selftest.sh build/DerivedDataSim/Build/Products/Debug-iphonesimulator/ATHARVCode.app build/selftest 1500
+
+      - name: Upload build logs and self-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-and-selftest
+          path: |
+            ${{ env.PROJECT_DIR }}/build/*.log
+            ${{ env.PROJECT_DIR }}/build/selftest
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Gate on self-test result
+        if: steps.selftest.outcome == 'failure'
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo "::error::The runtime self-test failed. The IPA artifact was still produced, but C/C++/Python execution is NOT verified. See the logs-and-selftest artifact."
+          exit 1
